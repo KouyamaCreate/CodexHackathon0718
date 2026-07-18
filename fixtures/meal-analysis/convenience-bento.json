@@ -1,0 +1,39 @@
+{
+  "mealTitle": "唐揚げ弁当",
+  "items": [
+    {
+      "name": "鶏の唐揚げ",
+      "ingredients": ["鶏肉", "衣", "揚げ油"],
+      "estimatedGrams": 140,
+      "minGrams": 110,
+      "maxGrams": 170,
+      "confidence": 0.9,
+      "alternatives": ["竜田揚げ"],
+      "tags": ["和食", "鶏肉", "揚げる", "濃い味"]
+    },
+    {
+      "name": "白飯",
+      "ingredients": ["米"],
+      "estimatedGrams": 200,
+      "minGrams": 170,
+      "maxGrams": 240,
+      "confidence": 0.95,
+      "alternatives": [],
+      "tags": ["米", "主食"]
+    },
+    {
+      "name": "ポテトサラダ",
+      "ingredients": ["じゃがいも", "マヨネーズ"],
+      "estimatedGrams": 45,
+      "minGrams": 30,
+      "maxGrams": 60,
+      "confidence": 0.78,
+      "alternatives": ["マカロニサラダ"],
+      "tags": ["副菜", "クリーミー"]
+    }
+  ],
+  "visibleEvidence": ["揚げ物が4個", "長方形の弁当容器", "白飯", "白いサラダ"],
+  "warnings": ["商品ラベルが読めないため公式栄養成分との照合が必要です"],
+  "overallConfidence": 0.84
+}
+

@@ -1,0 +1,39 @@
+{
+  "mealTitle": "豚の生姜焼き定食",
+  "items": [
+    {
+      "name": "豚の生姜焼き",
+      "ingredients": ["豚肉", "玉ねぎ", "生姜だれ"],
+      "estimatedGrams": 150,
+      "minGrams": 120,
+      "maxGrams": 190,
+      "confidence": 0.86,
+      "alternatives": ["豚の味噌焼き", "鶏の照り焼き"],
+      "tags": ["和食", "肉", "焼く", "甘辛い"]
+    },
+    {
+      "name": "白飯",
+      "ingredients": ["米"],
+      "estimatedGrams": 180,
+      "minGrams": 150,
+      "maxGrams": 220,
+      "confidence": 0.94,
+      "alternatives": [],
+      "tags": ["和食", "米", "主食"]
+    },
+    {
+      "name": "千切りキャベツ",
+      "ingredients": ["キャベツ"],
+      "estimatedGrams": 60,
+      "minGrams": 40,
+      "maxGrams": 80,
+      "confidence": 0.91,
+      "alternatives": ["レタス"],
+      "tags": ["野菜", "生", "さっぱり"]
+    }
+  ],
+  "visibleEvidence": ["薄切りの肉", "茶色いタレ", "白飯", "千切り野菜"],
+  "warnings": ["油と生姜だれの量は写真だけでは判断できません"],
+  "overallConfidence": 0.87
+}
+

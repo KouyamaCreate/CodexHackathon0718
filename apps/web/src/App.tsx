@@ -217,6 +217,7 @@ function CaptureFlow(props: {
   const { step, setStep, imageFile, setImageFile, previewUrl, setPreviewUrl, generatedUrl, setGeneratedUrl, analysis, setAnalysis, onClose, onSaved, onDone } = props;
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState("");
+  const [imageStyle, setImageStyle] = useState<"natural" | "editorial">("natural");
 
   const selectFile = async (file?: File) => {
     if (!file) return;
@@ -269,21 +270,27 @@ function CaptureFlow(props: {
         <StyleView
           originalUrl={previewUrl}
           generatedUrl={generatedUrl}
+          style={imageStyle}
+          onStyleChange={setImageStyle}
           onGenerate={async (style) => {
             setError("");
             try {
               const result = await apiClient.generateImage(imageFile, style, analysis?.mealId);
               setGeneratedUrl(result);
-              setStep("save");
             } catch (reason) {
               setError(reason instanceof Error ? reason.message : "写真加工に失敗しました");
             }
+          }}
+          onNext={() => setStep("save")}
+          onSkip={() => {
+            setGeneratedUrl(previewUrl);
+            setStep("save");
           }}
           error={error}
         />
       )}
       {step === "save" && analysis && (
-        <SaveView analysis={analysis} originalUrl={previewUrl} generatedUrl={generatedUrl} onSaved={onSaved} />
+        <SaveView analysis={analysis} originalUrl={previewUrl} generatedUrl={generatedUrl} imageStyle={imageStyle} onSaved={onSaved} />
       )}
       {step === "done" && <DoneView onDone={onDone} />}
     </div>
@@ -364,8 +371,7 @@ function NutritionSummary({ analysis }: { analysis: MealAnalysis }) {
   );
 }
 
-function StyleView({ originalUrl, generatedUrl, onGenerate, error }: { originalUrl: string; generatedUrl: string; onGenerate: (style: "natural" | "editorial") => Promise<void>; error: string }) {
-  const [style, setStyle] = useState<"natural" | "editorial">("natural");
+function StyleView({ originalUrl, generatedUrl, style, onStyleChange, onGenerate, onNext, onSkip, error }: { originalUrl: string; generatedUrl: string; style: "natural" | "editorial"; onStyleChange: (style: "natural" | "editorial") => void; onGenerate: (style: "natural" | "editorial") => Promise<void>; onNext: () => void; onSkip: () => void; error: string }) {
   const [generating, setGenerating] = useState(false);
   const generate = async () => {
     setGenerating(true);
@@ -375,20 +381,25 @@ function StyleView({ originalUrl, generatedUrl, onGenerate, error }: { originalU
   return (
     <div className="flow-body style-view">
       <div className="flow-title"><span className="eyebrow">MAKE IT YOURS</span><h1>記憶を、少しだけ<br /><em>おいしそうに。</em></h1><p>加工後の画像は栄養解析には使いません。</p></div>
-      <div className={`style-preview ${style}`} style={{ backgroundImage: `url(${generatedUrl || originalUrl})` }}><span>PREVIEW</span></div>
+      {generatedUrl ? (
+        <div className="comparison-grid">
+          <div><span>BEFORE</span><i style={{ backgroundImage: `url(${originalUrl})` }} /></div>
+          <div><span>AFTER</span><i className={style} style={{ backgroundImage: `url(${generatedUrl})` }} /></div>
+        </div>
+      ) : <div className={`style-preview ${style}`} style={{ backgroundImage: `url(${originalUrl})` }}><span>PREVIEW</span></div>}
       <div className="style-options">
-        <button className={style === "natural" ? "selected" : ""} onClick={() => setStyle("natural")}><span className="style-icon natural"><Sparkles /></span><span><strong>自然</strong><small>光と色をやさしく整える</small></span>{style === "natural" && <Check />}</button>
-        <button className={style === "editorial" ? "selected" : ""} onClick={() => setStyle("editorial")}><span className="style-icon editorial"><WandSparkles /></span><span><strong>しっかり</strong><small>広告写真のように演出する</small></span>{style === "editorial" && <Check />}</button>
+        <button className={style === "natural" ? "selected" : ""} onClick={() => onStyleChange("natural")}><span className="style-icon natural"><Sparkles /></span><span><strong>自然</strong><small>光と色をやさしく整える</small></span>{style === "natural" && <Check />}</button>
+        <button className={style === "editorial" ? "selected" : ""} onClick={() => onStyleChange("editorial")}><span className="style-icon editorial"><WandSparkles /></span><span><strong>しっかり</strong><small>広告写真のように演出する</small></span>{style === "editorial" && <Check />}</button>
       </div>
       {style === "editorial" && <p className="ai-label"><Info /> AI演出されたSNS用画像として保存されます</p>}
       {error && <p className="form-error">{error}</p>}
-      <button disabled={generating} className="primary-cta sticky-action" onClick={() => void generate()}>{generating ? <><span className="button-spinner" /> 画像を仕上げています…</> : <><WandSparkles /> この雰囲気で仕上げる</>}</button>
-      <button className="skip-button" onClick={() => void onGenerate("natural")}>加工をスキップ</button>
+      {generatedUrl ? <button className="primary-cta sticky-action" onClick={onNext}>この写真で評価へ <ArrowRight /></button> : <button disabled={generating} className="primary-cta sticky-action" onClick={() => void generate()}>{generating ? <><span className="button-spinner" /> 画像を仕上げています…</> : <><WandSparkles /> この雰囲気で仕上げる</>}</button>}
+      {!generatedUrl && <button className="skip-button" onClick={onSkip}>加工をスキップ</button>}
     </div>
   );
 }
 
-function SaveView({ analysis, originalUrl, generatedUrl, onSaved }: { analysis: MealAnalysis; originalUrl: string; generatedUrl: string; onSaved: (meal: SavedMeal) => void }) {
+function SaveView({ analysis, originalUrl, generatedUrl, imageStyle, onSaved }: { analysis: MealAnalysis; originalUrl: string; generatedUrl: string; imageStyle: "natural" | "editorial"; onSaved: (meal: SavedMeal) => void }) {
   const [rating, setRating] = useState(5);
   const [wouldEatAgain, setWouldEatAgain] = useState(true);
   const [showInMemories, setShowInMemories] = useState(true);
@@ -396,7 +407,7 @@ function SaveView({ analysis, originalUrl, generatedUrl, onSaved }: { analysis: 
   const [saving, setSaving] = useState(false);
   const save = async () => {
     setSaving(true);
-    const meal = await apiClient.saveMeal({ analysis, originalImageUrl: originalUrl, generatedImageUrl: generatedUrl || undefined, imageStyle: "natural", rating, wouldEatAgain, showInMemories, memo });
+    const meal = await apiClient.saveMeal({ analysis, originalImageUrl: originalUrl, generatedImageUrl: generatedUrl || undefined, imageStyle, rating, wouldEatAgain, showInMemories, memo });
     onSaved(meal);
   };
   return (

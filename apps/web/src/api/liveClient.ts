@@ -44,7 +44,8 @@ export const liveApiClient: ApiClient = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ imageKey: upload.imageKey }),
     });
-    return normalizeAnalysis(result.analysis, result.mealId);
+    const stored = await request<{ items: RawStoredItem[] }>(`/api/meals/${result.mealId}`);
+    return normalizeAnalysis({ ...result.analysis, items: stored.items }, result.mealId);
   },
   async generateImage(_image, style, mealId) {
     if (!mealId) throw new Error("解析済みの食事が見つかりません");
@@ -67,6 +68,13 @@ export const liveApiClient: ApiClient = {
   async saveMeal(input: MealSaveInput) {
     const mealId = input.analysis.mealId;
     if (!mealId) throw new Error("保存する食事IDがありません");
+    await request(`/api/meals/${mealId}/recalculate`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        items: input.analysis.items.map((item) => ({ id: item.id, name: item.name, grams: item.estimatedGrams })),
+      }),
+    });
     const result = await request<{ meal: RawStoredMeal }>(`/api/meals/${mealId}`, {
       method: "PATCH",
       headers: { "content-type": "application/json" },
@@ -122,6 +130,13 @@ type RawStoredMeal = {
   memo?: string | null;
   nutrition?: NutritionFacts;
   analysisConfidence?: number;
+};
+
+type RawStoredItem = Partial<MealItem> & {
+  id: string;
+  name: string;
+  estimatedGrams: number;
+  confidence: number;
 };
 
 type RawRecommendation = {

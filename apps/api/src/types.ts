@@ -31,8 +31,38 @@ export type AnalyzeMealInput = {
   imageKey: string;
 };
 
+export type NutritionLookupInput = {
+  name: string;
+  productName?: string;
+};
+
+export type NutritionLookupResult = {
+  normalizedName: string;
+  per100g: NutritionFacts;
+  confidence: number;
+  sources: Array<{
+    url: string;
+    title: string;
+    sourceType: 'official' | 'public' | 'similar' | 'estimate';
+    matchType: 'exact' | 'similar';
+  }>;
+};
+
+export type RecommendationInput = {
+  candidateName: string;
+  topFactors: string[];
+};
+
+export type ImageEditInput = {
+  imageKey: string;
+  style: 'natural' | 'editorial';
+};
+
 export interface AiProvider {
   analyzeMeal(input: AnalyzeMealInput): Promise<MealAnalysis>;
+  lookupNutrition(input: NutritionLookupInput): Promise<NutritionLookupResult>;
+  explainRecommendation(input: RecommendationInput): Promise<string>;
+  proxyImageEdit(input: ImageEditInput): Promise<Response>;
 }
 
 export type Bindings = {
@@ -46,6 +76,7 @@ export type Bindings = {
   MAX_GENERATED_IMAGES_PER_SESSION?: string;
   MAX_TEXT_CALLS_PER_SESSION?: string;
   MAX_TEXT_CALLS_GLOBAL?: string;
+  MAX_IMAGE_CALLS_GLOBAL?: string;
 };
 
 export type Variables = {

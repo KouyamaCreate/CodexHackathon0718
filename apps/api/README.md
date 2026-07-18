@@ -31,6 +31,7 @@ npx wrangler dev
 - `POST /api/uploads`
 - `POST /api/meals/analyze`（Mock provider）
 - `POST /api/meals/:id/recalculate`
+- `POST /api/meals/:id/generate-image`（Mock/Azureレスポンス中継）
 - `POST /api/meals/:id/generated-image`（`x-image-style: natural|editorial`）
 - `GET /api/meals` / `GET /api/meals/:id`
 - `PATCH /api/meals/:id`

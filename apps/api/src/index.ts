@@ -4,16 +4,16 @@ import { logger } from 'hono/logger';
 import { ApiException, apiError, booleanToInt, nowIso, parseJson, type ApiContext } from './lib/http';
 import { issueSession, requireSession } from './lib/session';
 import { validatedImageStream } from './lib/uploads';
-import { rescaleNutrition, sumNutrition, type NutritionVector } from './lib/nutrition.ts';
+import { nutritionForGrams, rescaleNutrition, sumNutrition, type NutritionVector } from './lib/nutrition.ts';
 import {
   rankCandidates,
   tasteContribution,
   type RecommendationCandidate,
   type TasteFeature,
 } from './lib/scoring.ts';
-import { MockAiProvider } from './providers/mock-ai';
+import { MockAiProvider } from './providers/mock-ai.ts';
 import { MOCK_CANDIDATES } from './providers/mock-candidates.ts';
-import type { Bindings, MealAnalysis, NutritionFacts, Variables } from './types';
+import type { AiProvider, Bindings, MealAnalysis, NutritionFacts, Variables } from './types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
 
@@ -143,11 +143,9 @@ app.post('/api/meals/analyze', async (c) => {
   }
   const imageExists = await c.env.IMAGES.head(input.imageKey);
   if (!imageExists) throw new ApiException(404, 'IMAGE_NOT_FOUND', '解析する画像が見つかりません');
-  if ((c.env.AI_PROVIDER ?? 'mock') !== 'mock') {
-    throw new ApiException(503, 'AI_PROVIDER_UNAVAILABLE', 'Azure AI連携は準備中です', true);
-  }
+  const provider = aiProvider(c as ApiContext);
   await consumeTextCall(c as ApiContext);
-  const analysis = await new MockAiProvider().analyzeMeal({ imageKey: input.imageKey });
+  const analysis = await provider.analyzeMeal({ imageKey: input.imageKey });
   const mealId = crypto.randomUUID();
   await saveAnalysis(c as ApiContext, mealId, sessionId, input.imageKey, analysis);
   return c.json({ mealId, analysis }, 201);
@@ -181,13 +179,31 @@ app.post('/api/meals/:id/recalculate', async (c) => {
     const currentNutrition = parseJson<NutritionVector>(String(current.nutrition_json), {
       kcal: 0, proteinG: 0, fatG: 0, carbsG: 0, saltG: 0, fiberG: 0,
     });
-    const nutrition = rescaleNutrition(currentNutrition, Number(current.grams), grams);
+    const changedName = typeof change.name === 'string'
+      ? change.name.trim().slice(0, 100)
+      : '';
+    let nutrition = rescaleNutrition(currentNutrition, Number(current.grams), grams);
+    if (changedName && changedName !== current.name) {
+      const lookup = await aiProvider(c as ApiContext).lookupNutrition({ name: changedName });
+      nutrition = nutritionForGrams(lookup.per100g, grams);
+      updates.push(
+        c.env.DB.prepare('DELETE FROM nutrition_sources WHERE meal_item_id = ?').bind(current.id),
+        ...lookup.sources.map((source) => c.env.DB.prepare(
+          `INSERT INTO nutrition_sources
+           (id, meal_item_id, source_url, source_title, source_type, match_type, retrieved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          crypto.randomUUID(), current.id, source.url, source.title,
+          source.sourceType, source.matchType, nowIso(),
+        )),
+      );
+    }
     nextNutrition.push(nutrition);
     updates.push(c.env.DB.prepare(
       `UPDATE meal_items SET name = ?, grams = ?, nutrition_json = ?, user_corrected = 1
        WHERE id = ? AND meal_id = ?`
     ).bind(
-      typeof change.name === 'string' ? change.name.trim().slice(0, 100) || current.name : current.name,
+      changedName || current.name,
       grams,
       JSON.stringify(nutrition),
       current.id,
@@ -211,6 +227,28 @@ app.post('/api/meals/:id/recalculate', async (c) => {
   const items = await c.env.DB.prepare('SELECT * FROM meal_items WHERE meal_id = ? ORDER BY rowid')
     .bind(mealId).all<Record<string, unknown>>();
   return c.json({ meal: mapMeal(await ownedMeal(c as ApiContext, mealId)), items: items.results.map(mapItem) });
+});
+
+app.post('/api/meals/:id/generate-image', async (c) => {
+  const mealId = c.req.param('id');
+  const meal = await ownedMeal(c as ApiContext, mealId);
+  const input = await c.req.json<{ style?: 'natural' | 'editorial' }>().catch(() => ({}));
+  const style = input.style ?? 'natural';
+  if (!['natural', 'editorial'].includes(style)) {
+    throw new ApiException(400, 'INVALID_IMAGE_STYLE', '画像加工はnaturalまたはeditorialを指定してください');
+  }
+  if (typeof meal.original_image_key !== 'string' || !meal.original_image_key) {
+    throw new ApiException(409, 'ORIGINAL_IMAGE_REQUIRED', '加工する原本画像がありません');
+  }
+  await consumeImageCall(c as ApiContext);
+  const response = await aiProvider(c as ApiContext).proxyImageEdit({
+    imageKey: meal.original_image_key,
+    style,
+  });
+  const headers = new Headers(response.headers);
+  headers.set('x-request-id', c.get('requestId'));
+  headers.set('cache-control', 'no-store');
+  return new Response(response.body, { status: response.status, headers });
 });
 
 app.post('/api/meals/:id/generated-image', async (c) => {
@@ -423,6 +461,37 @@ function usageIncrement(c: ApiContext, metric: string, value = 1): D1PreparedSta
     `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, ?, ?)
      ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + excluded.value`
   ).bind(nowIso().slice(0, 10), metric, value);
+}
+
+async function consumeImageCall(c: ApiContext): Promise<void> {
+  const sessionId = c.get('sessionId')!;
+  const today = nowIso().slice(0, 10);
+  const limit = Number(c.env.MAX_GENERATED_IMAGES_PER_SESSION ?? 2);
+  const globalLimit = Number(c.env.MAX_IMAGE_CALLS_GLOBAL ?? 200);
+  await c.env.DB.prepare(
+    `UPDATE sessions SET daily_text_calls = 0, daily_image_calls = 0, counter_date = ?
+     WHERE id = ? AND counter_date <> ?`
+  ).bind(today, sessionId, today).run();
+  const session = await c.env.DB.prepare('SELECT daily_image_calls FROM sessions WHERE id = ?')
+    .bind(sessionId).first<{ daily_image_calls: number }>();
+  if ((session?.daily_image_calls ?? limit) >= limit) {
+    throw new ApiException(429, 'IMAGE_DAILY_LIMIT', '本日の画像生成上限に達しました');
+  }
+  const global = await c.env.DB.prepare(
+    `SELECT value FROM daily_usage WHERE usage_date = ? AND metric = 'azure_image_calls'`
+  ).bind(today).first<{ value: number }>();
+  if ((global?.value ?? 0) >= globalLimit) {
+    throw new ApiException(503, 'LIVE_IMAGE_PAUSED', '本日のライブ画像生成上限に達しました');
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE sessions SET daily_image_calls = daily_image_calls + 1 WHERE id = ?').bind(sessionId),
+    usageIncrement(c, 'azure_image_calls'),
+  ]);
+}
+
+function aiProvider(c: ApiContext): AiProvider {
+  if ((c.env.AI_PROVIDER ?? 'mock') === 'mock') return new MockAiProvider();
+  throw new ApiException(503, 'AI_PROVIDER_UNAVAILABLE', 'Azure AI連携は準備中です', true);
 }
 
 async function rebuildTasteProfile(c: ApiContext, sessionId: string): Promise<TasteFeature[]> {

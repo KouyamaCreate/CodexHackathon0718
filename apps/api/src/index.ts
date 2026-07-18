@@ -1,6 +1,12 @@
 import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
+import {
+  AzureAiError,
+  AzureAiProvider,
+  AzureCloudflareAiProvider,
+  loadAzureAiConfig,
+} from '@meshinext/ai';
 import { ApiException, apiError, booleanToInt, nowIso, parseJson, type ApiContext } from './lib/http';
 import { issueSession, requireSession } from './lib/session';
 import { validatedImageStream } from './lib/uploads';
@@ -39,7 +45,7 @@ app.use('*', async (c, next) => {
   return cors({
     origin: (origin) => allowed.includes(origin) ? origin : allowed[0],
     credentials: true,
-    allowHeaders: ['Content-Type', 'If-None-Match'],
+    allowHeaders: ['Authorization', 'Content-Type', 'If-None-Match'],
     exposeHeaders: ['Content-Length', 'ETag', 'X-Request-Id'],
     maxAge: 86400,
   })(c, next);
@@ -47,6 +53,20 @@ app.use('*', async (c, next) => {
 
 app.onError((error, c) => {
   if (error instanceof ApiException) return apiError(c as ApiContext, error);
+  if (error instanceof AzureAiError) {
+    const status = error.status === 429 ? 429 : 503;
+    return apiError(
+      c as ApiContext,
+      new ApiException(
+        status,
+        error.code,
+        status === 429
+          ? 'AIが混雑しています。少し待って再度お試しください'
+          : 'AI処理を完了できませんでした',
+        error.retryable,
+      ),
+    );
+  }
   console.error(JSON.stringify({
     requestId: c.get('requestId'),
     status: 500,
@@ -75,8 +95,8 @@ app.get('/api/health', async (c) => {
 });
 
 app.post('/api/session', async (c) => {
-  const sessionId = await issueSession(c as ApiContext);
-  return c.json({ sessionId, createdAt: nowIso() }, 201);
+  const session = await issueSession(c as ApiContext);
+  return c.json({ ...session, createdAt: nowIso() }, 201);
 });
 
 app.use('/api/uploads', requireSession);
@@ -137,14 +157,18 @@ app.get('/api/images/:key{.+}', async (c) => {
 
 app.post('/api/meals/analyze', async (c) => {
   const sessionId = c.get('sessionId')!;
-  const input = await c.req.json<{ imageKey?: string }>().catch(() => ({}));
+  const input: { imageKey?: string } = await c.req
+    .json<{ imageKey?: string }>()
+    .catch(() => ({}));
   if (!input.imageKey?.startsWith(`original/${sessionId}/`)) {
     throw new ApiException(400, 'INVALID_IMAGE_KEY', '有効な原本画像を指定してください');
   }
   const imageExists = await c.env.IMAGES.head(input.imageKey);
   if (!imageExists) throw new ApiException(404, 'IMAGE_NOT_FOUND', '解析する画像が見つかりません');
   const provider = aiProvider(c as ApiContext);
-  await consumeTextCall(c as ApiContext);
+  if (isAzure(c as ApiContext)) {
+    await consumeTextCalls(c as ApiContext, 2);
+  }
   const analysis = await provider.analyzeMeal({ imageKey: input.imageKey });
   const mealId = crypto.randomUUID();
   await saveAnalysis(c as ApiContext, mealId, sessionId, input.imageKey, analysis);
@@ -154,7 +178,9 @@ app.post('/api/meals/analyze', async (c) => {
 app.post('/api/meals/:id/recalculate', async (c) => {
   const mealId = c.req.param('id');
   await ownedMeal(c as ApiContext, mealId);
-  const body = await c.req.json<{
+  const body: {
+    items?: Array<{ id?: string; name?: string; grams?: number }>;
+  } = await c.req.json<{
     items?: Array<{ id?: string; name?: string; grams?: number }>;
   }>().catch(() => ({}));
   if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 5) {
@@ -184,6 +210,9 @@ app.post('/api/meals/:id/recalculate', async (c) => {
       : '';
     let nutrition = rescaleNutrition(currentNutrition, Number(current.grams), grams);
     if (changedName && changedName !== current.name) {
+      if (isAzure(c as ApiContext)) {
+        await consumeTextCalls(c as ApiContext, 1);
+      }
       const lookup = await aiProvider(c as ApiContext).lookupNutrition({ name: changedName });
       nutrition = nutritionForGrams(lookup.per100g, grams);
       updates.push(
@@ -232,7 +261,9 @@ app.post('/api/meals/:id/recalculate', async (c) => {
 app.post('/api/meals/:id/generate-image', async (c) => {
   const mealId = c.req.param('id');
   const meal = await ownedMeal(c as ApiContext, mealId);
-  const input = await c.req.json<{ style?: 'natural' | 'editorial' }>().catch(() => ({}));
+  const input: { style?: 'natural' | 'editorial' } = await c.req
+    .json<{ style?: 'natural' | 'editorial' }>()
+    .catch(() => ({}));
   const style = input.style ?? 'natural';
   if (!['natural', 'editorial'].includes(style)) {
     throw new ApiException(400, 'INVALID_IMAGE_STYLE', '画像加工はnaturalまたはeditorialを指定してください');
@@ -240,7 +271,9 @@ app.post('/api/meals/:id/generate-image', async (c) => {
   if (typeof meal.original_image_key !== 'string' || !meal.original_image_key) {
     throw new ApiException(409, 'ORIGINAL_IMAGE_REQUIRED', '加工する原本画像がありません');
   }
-  await consumeImageCall(c as ApiContext);
+  if (isAzure(c as ApiContext)) {
+    await consumeImageCall(c as ApiContext);
+  }
   const response = await aiProvider(c as ApiContext).proxyImageEdit({
     imageKey: meal.original_image_key,
     style,
@@ -322,7 +355,9 @@ app.get('/api/meals/:id', async (c) => {
 app.patch('/api/meals/:id', async (c) => {
   const id = c.req.param('id');
   await ownedMeal(c as ApiContext, id);
-  const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
+  const body: Record<string, unknown> = await c.req
+    .json<Record<string, unknown>>()
+    .catch(() => ({}));
   if (body.rating !== undefined && (!Number.isInteger(body.rating) || Number(body.rating) < 1 || Number(body.rating) > 5)) {
     throw new ApiException(400, 'INVALID_RATING', '評価は1〜5で指定してください');
   }
@@ -375,7 +410,12 @@ app.get('/api/taste-profile', async (c) => {
 
 app.post('/api/recommendations', async (c) => {
   const sessionId = c.get('sessionId')!;
-  const input = await c.req.json<{
+  const input: {
+    candidates?: RecommendationCandidate[];
+    nutrientTargets?: Partial<NutritionVector>;
+    nutrientConsumed?: Partial<NutritionVector>;
+    mealPeriod?: 'breakfast' | 'lunch' | 'dinner' | 'late-night';
+  } = await c.req.json<{
     candidates?: RecommendationCandidate[];
     nutrientTargets?: Partial<NutritionVector>;
     nutrientConsumed?: Partial<NutritionVector>;
@@ -427,7 +467,7 @@ async function ownedMeal(c: ApiContext, id: string): Promise<Record<string, unkn
   return meal;
 }
 
-async function consumeTextCall(c: ApiContext): Promise<void> {
+async function consumeTextCalls(c: ApiContext, amount: number): Promise<void> {
   const sessionId = c.get('sessionId')!;
   const today = nowIso().slice(0, 10);
   const sessionLimit = Number(c.env.MAX_TEXT_CALLS_PER_SESSION ?? 5);
@@ -438,21 +478,21 @@ async function consumeTextCall(c: ApiContext): Promise<void> {
   ).bind(today, sessionId, today).run();
   const session = await c.env.DB.prepare('SELECT daily_text_calls FROM sessions WHERE id = ?')
     .bind(sessionId).first<{ daily_text_calls: number }>();
-  if ((session?.daily_text_calls ?? sessionLimit) >= sessionLimit) {
+  if ((session?.daily_text_calls ?? sessionLimit) + amount > sessionLimit) {
     throw new ApiException(429, 'TEXT_DAILY_LIMIT', '本日の解析上限に達しました');
   }
   const global = await c.env.DB.prepare(
     `SELECT value FROM daily_usage WHERE usage_date = ? AND metric = 'azure_text_calls'`
   ).bind(today).first<{ value: number }>();
-  if ((global?.value ?? 0) >= globalLimit) {
+  if ((global?.value ?? 0) + amount > globalLimit) {
     throw new ApiException(503, 'LIVE_AI_PAUSED', '本日のライブAI上限に達したためデモモードへ切り替えます');
   }
   await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE sessions SET daily_text_calls = daily_text_calls + 1 WHERE id = ?').bind(sessionId),
+    c.env.DB.prepare('UPDATE sessions SET daily_text_calls = daily_text_calls + ? WHERE id = ?').bind(amount, sessionId),
     c.env.DB.prepare(
-      `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, 'azure_text_calls', 1)
-       ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + 1`
-    ).bind(today),
+      `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, 'azure_text_calls', ?)
+       ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + excluded.value`
+    ).bind(today, amount),
   ]);
 }
 
@@ -491,7 +531,25 @@ async function consumeImageCall(c: ApiContext): Promise<void> {
 
 function aiProvider(c: ApiContext): AiProvider {
   if ((c.env.AI_PROVIDER ?? 'mock') === 'mock') return new MockAiProvider();
-  throw new ApiException(503, 'AI_PROVIDER_UNAVAILABLE', 'Azure AI連携は準備中です', true);
+  const config = loadAzureAiConfig({
+    AZURE_OPENAI_ENDPOINT: c.env.AZURE_OPENAI_ENDPOINT,
+    AZURE_OPENAI_API_KEY: c.env.AZURE_OPENAI_API_KEY,
+    AZURE_OPENAI_TEXT_DEPLOYMENT: c.env.AZURE_OPENAI_TEXT_DEPLOYMENT,
+    AZURE_OPENAI_DEPLOYMENT: c.env.AZURE_OPENAI_DEPLOYMENT,
+    AZURE_OPENAI_IMAGE_DEPLOYMENT: c.env.AZURE_OPENAI_IMAGE_DEPLOYMENT,
+    AZURE_OPENAI_IMAGE_API_VERSION: c.env.AZURE_OPENAI_IMAGE_API_VERSION,
+    AZURE_WEB_SEARCH_TOOL: c.env.AZURE_WEB_SEARCH_TOOL,
+    AZURE_OPENAI_TIMEOUT_MS: c.env.AZURE_OPENAI_TIMEOUT_MS,
+    AZURE_OPENAI_MAX_RETRIES: c.env.AZURE_OPENAI_MAX_RETRIES,
+  });
+  return new AzureCloudflareAiProvider(
+    new AzureAiProvider(config),
+    c.env.IMAGES,
+  );
+}
+
+function isAzure(c: ApiContext): boolean {
+  return c.env.AI_PROVIDER === 'azure';
 }
 
 async function rebuildTasteProfile(c: ApiContext, sessionId: string): Promise<TasteFeature[]> {

@@ -22,7 +22,9 @@ async function signature(sessionId: string, secret: string): Promise<string> {
   return base64Url(await crypto.subtle.sign('HMAC', key, encoder.encode(sessionId)));
 }
 
-export async function issueSession(c: ApiContext): Promise<string> {
+export async function issueSession(
+  c: ApiContext,
+): Promise<{ sessionId: string; sessionToken: string }> {
   if (!c.env.SESSION_SIGNING_SECRET || c.env.SESSION_SIGNING_SECRET.length < 32) {
     throw new ApiException(500, 'SERVER_MISCONFIGURED', 'セッション設定が不足しています');
   }
@@ -40,11 +42,15 @@ export async function issueSession(c: ApiContext): Promise<string> {
     path: '/',
     maxAge: 60 * 60 * 24 * 30,
   });
-  return id;
+  return { sessionId: id, sessionToken: value };
 }
 
 async function verifiedSessionId(c: ApiContext): Promise<string | null> {
-  const value = getCookie(c, COOKIE_NAME);
+  const authorization = c.req.header('authorization');
+  const bearer = authorization?.startsWith('Bearer ')
+    ? authorization.slice('Bearer '.length).trim()
+    : undefined;
+  const value = bearer || getCookie(c, COOKIE_NAME);
   if (!value) return null;
   const separator = value.lastIndexOf('.');
   if (separator < 1) return null;
@@ -52,11 +58,11 @@ async function verifiedSessionId(c: ApiContext): Promise<string | null> {
   const supplied = value.slice(separator + 1);
   const expected = await signature(id, c.env.SESSION_SIGNING_SECRET);
   if (supplied.length !== expected.length) return null;
-  let difference = 0;
-  for (let i = 0; i < supplied.length; i += 1) {
-    difference |= supplied.charCodeAt(i) ^ expected.charCodeAt(i);
-  }
-  return difference === 0 ? id : null;
+  const valid = crypto.subtle.timingSafeEqual(
+    encoder.encode(supplied),
+    encoder.encode(expected),
+  );
+  return valid ? id : null;
 }
 
 export const requireSession: MiddlewareHandler<{

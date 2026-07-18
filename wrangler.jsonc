@@ -3,6 +3,7 @@
   "name": "meshinext-api",
   "main": "apps/api/src/index.ts",
   "compatibility_date": "2026-07-18",
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "vars": {
     "AI_PROVIDER": "mock",
@@ -11,8 +12,8 @@
     "MAX_UPLOADS_PER_SESSION": "5",
     "MAX_GENERATED_IMAGES_PER_SESSION": "2",
     "MAX_TEXT_CALLS_PER_SESSION": "5",
-    "MAX_TEXT_CALLS_GLOBAL": "1000",
-    "MAX_IMAGE_CALLS_GLOBAL": "200"
+    "MAX_TEXT_CALLS_GLOBAL": "100",
+    "MAX_IMAGE_CALLS_GLOBAL": "20"
   },
   "d1_databases": [
     {
@@ -27,5 +28,9 @@
       "binding": "IMAGES",
       "bucket_name": "meshinext-images"
     }
-  ]
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1
+  }
 }

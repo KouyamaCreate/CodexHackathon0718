@@ -9,11 +9,12 @@
   "scripts": {
     "dev": "npm run dev -w @meshinext/web",
     "build": "npm run build -w @meshinext/shared && npm run build -w @meshinext/web",
-    "test": "npm run test -w @meshinext/web",
-    "typecheck": "npm run typecheck -w @meshinext/shared && npm run typecheck -w @meshinext/web"
+    "test": "pnpm --filter @meshinext/ai test && pnpm --filter @meshinext/api test && pnpm --filter @meshinext/web test",
+    "typecheck": "pnpm --filter @meshinext/shared typecheck && pnpm --filter @meshinext/ai typecheck && pnpm --filter @meshinext/api typecheck && pnpm --filter @meshinext/web typecheck",
+    "deploy:api:dry": "pnpm --filter @meshinext/api deploy:dry"
   },
+  "packageManager": "pnpm@11.9.0",
   "engines": {
     "node": ">=20"
   }
 }
-

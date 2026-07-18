@@ -9,22 +9,48 @@ import {
 } from "@meshinext/shared";
 import type { ApiClient, SavedMeal } from "./types";
 import { totalNutrition } from "../lib/nutrition";
+import { compressMealImage } from "../lib/image";
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:8787";
 let sessionPromise: Promise<void> | null = null;
+const SESSION_KEY = "meshinext_session_token";
 
-async function ensureSession() {
-  if (!sessionPromise) {
-    sessionPromise = fetch(`${baseUrl}/api/session`, { method: "POST", credentials: "include" }).then((response) => {
-      if (!response.ok) throw new Error("セッションを開始できませんでした");
-    });
-  }
-  return sessionPromise;
+function storedSessionToken(): string | null {
+  return window.localStorage.getItem(SESSION_KEY);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function ensureSession() {
+  if (storedSessionToken()) return;
+  if (!sessionPromise) {
+    sessionPromise = fetch(`${baseUrl}/api/session`, { method: "POST", credentials: "include" }).then(async (response) => {
+      if (!response.ok) throw new Error("セッションを開始できませんでした");
+      const session = await response.json() as { sessionToken?: string };
+      if (!session.sessionToken) throw new Error("セッショントークンを受け取れませんでした");
+      window.localStorage.setItem(SESSION_KEY, session.sessionToken);
+    });
+  }
+  try {
+    await sessionPromise;
+  } finally {
+    sessionPromise = null;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit, retry = true): Promise<T> {
   await ensureSession();
-  const response = await fetch(`${baseUrl}${path}`, { credentials: "include", ...init });
+  const headers = new Headers(init?.headers);
+  const token = storedSessionToken();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  const response = await fetch(`${baseUrl}${path}`, {
+    credentials: "include",
+    ...init,
+    headers,
+  });
+  if (response.status === 401 && retry) {
+    window.localStorage.removeItem(SESSION_KEY);
+    await ensureSession();
+    return request<T>(path, init, false);
+  }
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
     throw new Error(body?.error?.message ?? "通信に失敗しました。もう一度お試しください。");
@@ -57,13 +83,15 @@ export const liveApiClient: ApiClient = {
     const base64 = generated.data?.[0]?.b64_json;
     if (!base64) throw new Error("生成画像を受け取れませんでした");
     const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-    const blob = new Blob([bytes], { type: "image/png" });
+    const source = new File([bytes], "generated.png", { type: "image/png" });
+    const compressed = await compressMealImage(source);
+    const blob = compressed.file;
     await request(`/api/meals/${mealId}/generated-image`, {
       method: "POST",
       headers: { "content-type": blob.type, "x-image-style": style },
       body: blob,
     });
-    return URL.createObjectURL(blob);
+    return compressed.previewUrl;
   },
   async saveMeal(input: MealSaveInput) {
     const mealId = input.analysis.mealId;

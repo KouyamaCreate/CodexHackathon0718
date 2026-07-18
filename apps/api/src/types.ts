@@ -71,6 +71,15 @@ export type Bindings = {
   SESSION_SIGNING_SECRET: string;
   ALLOWED_ORIGINS?: string;
   AI_PROVIDER?: 'mock' | 'azure';
+  AZURE_OPENAI_ENDPOINT?: string;
+  AZURE_OPENAI_API_KEY?: string;
+  AZURE_OPENAI_TEXT_DEPLOYMENT?: string;
+  AZURE_OPENAI_DEPLOYMENT?: string;
+  AZURE_OPENAI_IMAGE_DEPLOYMENT?: string;
+  AZURE_OPENAI_IMAGE_API_VERSION?: string;
+  AZURE_WEB_SEARCH_TOOL?: 'web_search' | 'web_search_preview';
+  AZURE_OPENAI_TIMEOUT_MS?: string;
+  AZURE_OPENAI_MAX_RETRIES?: string;
   MAX_UPLOAD_BYTES?: string;
   MAX_UPLOADS_PER_SESSION?: string;
   MAX_GENERATED_IMAGES_PER_SESSION?: string;

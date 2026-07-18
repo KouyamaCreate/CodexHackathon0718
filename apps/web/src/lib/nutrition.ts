@@ -10,17 +10,25 @@ export const emptyNutrition: NutritionFacts = {
 };
 
 export function totalNutrition(items: MealItem[]): NutritionFacts {
-  return items.reduce(
+  const total = items.reduce(
     (total, item) => ({
-      kcal: Math.round(total.kcal + item.nutrition.kcal),
-      proteinG: round(total.proteinG + item.nutrition.proteinG),
-      fatG: round(total.fatG + item.nutrition.fatG),
-      carbsG: round(total.carbsG + item.nutrition.carbsG),
-      saltG: round(total.saltG + item.nutrition.saltG),
-      fiberG: round(total.fiberG + item.nutrition.fiberG),
+      kcal: total.kcal + item.nutrition.kcal,
+      proteinG: total.proteinG + item.nutrition.proteinG,
+      fatG: total.fatG + item.nutrition.fatG,
+      carbsG: total.carbsG + item.nutrition.carbsG,
+      saltG: total.saltG + item.nutrition.saltG,
+      fiberG: total.fiberG + item.nutrition.fiberG,
     }),
     emptyNutrition,
   );
+  return {
+    kcal: Math.round(total.kcal),
+    proteinG: round(total.proteinG),
+    fatG: round(total.fatG),
+    carbsG: round(total.carbsG),
+    saltG: round(total.saltG),
+    fiberG: round(total.fiberG),
+  };
 }
 
 export function scaleItem(item: MealItem, grams: number): MealItem {
@@ -41,4 +49,3 @@ export function scaleItem(item: MealItem, grams: number): MealItem {
 }
 
 const round = (value: number) => Math.round(value * 10) / 10;
-

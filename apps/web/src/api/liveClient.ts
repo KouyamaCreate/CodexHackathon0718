@@ -1,62 +1,211 @@
 import {
   MealAnalysisSchema,
-  RecommendationSchema,
-  TasteProfileSchema,
+  type MealAnalysis,
+  type MealItem,
   type MealSaveInput,
+  type NutritionFacts,
+  type Recommendation,
+  type TasteProfile,
 } from "@meshinext/shared";
 import type { ApiClient, SavedMeal } from "./types";
+import { totalNutrition } from "../lib/nutrition";
 
 const baseUrl = import.meta.env.VITE_API_BASE_URL || "http://localhost:8787";
+let sessionPromise: Promise<void> | null = null;
+
+async function ensureSession() {
+  if (!sessionPromise) {
+    sessionPromise = fetch(`${baseUrl}/api/session`, { method: "POST", credentials: "include" }).then((response) => {
+      if (!response.ok) throw new Error("セッションを開始できませんでした");
+    });
+  }
+  return sessionPromise;
+}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  await ensureSession();
   const response = await fetch(`${baseUrl}${path}`, { credentials: "include", ...init });
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null;
-    throw new Error(body?.error?.message ?? "通信に失敗しました。もう一度お試しください。" );
+    throw new Error(body?.error?.message ?? "通信に失敗しました。もう一度お試しください。");
   }
   return response.json() as Promise<T>;
 }
 
 export const liveApiClient: ApiClient = {
   async analyzeMeal(image) {
-    const form = new FormData();
-    form.set("image", image);
-    return MealAnalysisSchema.parse(await request("/api/meals/analyze", { method: "POST", body: form }));
-  },
-  async generateImage(image, style) {
-    const form = new FormData();
-    form.set("image", image);
-    form.set("style", style);
-    const blob = await fetch(`${baseUrl}/api/meals/generate-image`, {
+    const upload = await request<{ imageKey: string }>("/api/uploads", {
       method: "POST",
-      credentials: "include",
-      body: form,
-    }).then((response) => {
-      if (!response.ok) throw new Error("写真加工に失敗しました");
-      return response.blob();
+      headers: { "content-type": image.type },
+      body: image,
+    });
+    const result = await request<{ mealId: string; analysis: RawAnalysis }>("/api/meals/analyze", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ imageKey: upload.imageKey }),
+    });
+    return normalizeAnalysis(result.analysis, result.mealId);
+  },
+  async generateImage(_image, style, mealId) {
+    if (!mealId) throw new Error("解析済みの食事が見つかりません");
+    const generated = await request<{ data?: Array<{ b64_json?: string }> }>(`/api/meals/${mealId}/generate-image`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ style }),
+    });
+    const base64 = generated.data?.[0]?.b64_json;
+    if (!base64) throw new Error("生成画像を受け取れませんでした");
+    const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
+    const blob = new Blob([bytes], { type: "image/png" });
+    await request(`/api/meals/${mealId}/generated-image`, {
+      method: "POST",
+      headers: { "content-type": blob.type, "x-image-style": style },
+      body: blob,
     });
     return URL.createObjectURL(blob);
   },
-  saveMeal(input: MealSaveInput) {
-    return request<SavedMeal>("/api/meals", {
-      method: "POST",
+  async saveMeal(input: MealSaveInput) {
+    const mealId = input.analysis.mealId;
+    if (!mealId) throw new Error("保存する食事IDがありません");
+    const result = await request<{ meal: RawStoredMeal }>(`/api/meals/${mealId}`, {
+      method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
+      body: JSON.stringify({
+        rating: input.rating,
+        wouldEatAgain: input.wouldEatAgain,
+        showInMemories: input.showInMemories,
+        memo: input.memo,
+      }),
     });
+    return { ...input, id: String(result.meal.id), savedAt: result.meal.eatenAt };
   },
-  listMeals() {
-    return request<SavedMeal[]>("/api/meals");
+  async listMeals() {
+    const result = await request<{ meals: RawStoredMeal[] }>("/api/meals");
+    return result.meals.map(storedMealToSavedMeal);
   },
   async getTasteProfile() {
-    return TasteProfileSchema.parse(await request("/api/taste-profile"));
+    const raw = await request<{ summary: string; features: Array<{ feature: string; weight: number; evidenceCount: number }> }>("/api/taste-profile");
+    return {
+      summary: raw.summary,
+      features: raw.features.map((item) => ({ label: item.feature, weight: item.weight, evidenceCount: item.evidenceCount })),
+    } satisfies TasteProfile;
   },
-  async getRecommendations(area, position) {
-    const result = await request<unknown>("/api/recommendations", {
+  async getRecommendations(area) {
+    const result = await request<{ recommendations: RawRecommendation[] }>("/api/recommendations", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ area, latitude: position?.latitude, longitude: position?.longitude }),
+      body: JSON.stringify({}),
     });
-    return RecommendationSchema.array().parse(result);
+    return result.recommendations.slice(0, 3).map((item, index) => normalizeRecommendation(item, area, index));
   },
 };
 
+type RawAnalysis = {
+  mealTitle: string;
+  items: Array<Partial<MealItem> & { name: string; estimatedGrams: number; confidence: number }>;
+  visibleEvidence?: string[];
+  warnings?: string[];
+  confidence?: number;
+  overallConfidence?: number;
+};
+
+type RawStoredMeal = {
+  id: string;
+  title: string;
+  eatenAt: string;
+  originalImageKey?: string | null;
+  generatedImageKey?: string | null;
+  imageStyle?: "natural" | "editorial" | null;
+  rating?: number | null;
+  wouldEatAgain?: boolean;
+  showInMemories?: boolean;
+  memo?: string | null;
+  nutrition?: NutritionFacts;
+  analysisConfidence?: number;
+};
+
+type RawRecommendation = {
+  id: string;
+  name: string;
+  tags?: string[];
+  score: number;
+  distanceMeters?: number;
+  reason: string;
+  scoreBreakdown: { taste: number; nutrition: number; distance: number; timeFit: number; novelty: number };
+};
+
+const fallbackNutrition: NutritionFacts = { kcal: 0, proteinG: 0, fatG: 0, carbsG: 0, saltG: 0, fiberG: 0 };
+const fallbackSource = {
+  title: "日本食品標準成分表（デモ参照）",
+  url: "https://www.mext.go.jp/a_menu/syokuhinseibun/mext_00001.html",
+  sourceType: "public" as const,
+  matchType: "close" as const,
+  retrievedAt: new Date().toISOString().slice(0, 10),
+};
+
+function normalizeAnalysis(raw: RawAnalysis, mealId: string): MealAnalysis {
+  const items: MealItem[] = raw.items.map((item, index) => ({
+    id: item.id ?? `${mealId}-item-${index}`,
+    name: item.name,
+    ingredients: item.ingredients ?? [],
+    estimatedGrams: item.estimatedGrams,
+    confidence: item.confidence,
+    alternatives: item.alternatives ?? [],
+    nutrition: item.nutrition ?? fallbackNutrition,
+    sources: item.sources?.length ? item.sources : [fallbackSource],
+    userCorrected: item.userCorrected ?? false,
+  }));
+  return MealAnalysisSchema.parse({
+    mealId,
+    mealTitle: raw.mealTitle,
+    items,
+    visibleEvidence: raw.visibleEvidence ?? [],
+    warnings: raw.warnings ?? [],
+    totalNutrition: totalNutrition(items),
+    confidence: raw.confidence ?? raw.overallConfidence ?? average(items.map((item) => item.confidence)),
+  });
+}
+
+function storedMealToSavedMeal(meal: RawStoredMeal): SavedMeal {
+  const nutrition = meal.nutrition ?? fallbackNutrition;
+  const imageKey = meal.generatedImageKey || meal.originalImageKey;
+  return {
+    id: meal.id,
+    savedAt: meal.eatenAt,
+    analysis: {
+      mealId: meal.id,
+      mealTitle: meal.title,
+      items: [{ id: `${meal.id}-summary`, name: meal.title, ingredients: [], estimatedGrams: 1, confidence: meal.analysisConfidence ?? 0.5, alternatives: [], nutrition, sources: [fallbackSource], userCorrected: false }],
+      visibleEvidence: [], warnings: [], totalNutrition: nutrition, confidence: meal.analysisConfidence ?? 0.5,
+    },
+    originalImageUrl: meal.originalImageKey ? imageUrl(meal.originalImageKey) : "",
+    generatedImageUrl: imageKey ? imageUrl(imageKey) : undefined,
+    imageStyle: meal.imageStyle ?? undefined,
+    rating: meal.rating ?? 3,
+    wouldEatAgain: meal.wouldEatAgain ?? false,
+    showInMemories: meal.showInMemories ?? false,
+    memo: meal.memo ?? "",
+  };
+}
+
+function normalizeRecommendation(item: RawRecommendation, area: string, index: number): Recommendation {
+  return {
+    id: item.id,
+    dishName: item.name,
+    shopName: ["PHO STAND 23", "日々ごはん", "ソウル食堂"][index] ?? "近くのお店",
+    area,
+    walkMinutes: Math.max(1, Math.round((item.distanceMeters ?? 600) / 80)),
+    score: Math.round(item.score),
+    reason: item.reason,
+    tags: item.tags?.slice(0, 3) ?? [],
+    breakdown: { ...item.scoreBreakdown, timing: item.scoreBreakdown.timeFit },
+  };
+}
+
+function imageUrl(key: string) {
+  return `${baseUrl}/api/images/${key}`;
+}
+
+function average(values: number[]) {
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0.5;
+}

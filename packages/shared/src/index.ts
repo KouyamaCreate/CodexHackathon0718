@@ -30,6 +30,7 @@ export const MealItemSchema = z.object({
 });
 
 export const MealAnalysisSchema = z.object({
+  mealId: z.string().optional(),
   mealTitle: z.string(),
   items: z.array(MealItemSchema).min(1).max(5),
   visibleEvidence: z.array(z.string()),

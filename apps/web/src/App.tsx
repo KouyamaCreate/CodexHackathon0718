@@ -272,7 +272,7 @@ function CaptureFlow(props: {
           onGenerate={async (style) => {
             setError("");
             try {
-              const result = await apiClient.generateImage(imageFile, style);
+              const result = await apiClient.generateImage(imageFile, style, analysis?.mealId);
               setGeneratedUrl(result);
               setStep("save");
             } catch (reason) {

@@ -4,13 +4,20 @@ import type { Bindings, Variables } from '../types';
 export type ApiContext = Context<{ Bindings: Bindings; Variables: Variables }>;
 
 export class ApiException extends Error {
+  readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 500 | 503;
+  readonly code: string;
+  readonly retryable: boolean;
+
   constructor(
-    public readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 500 | 503,
-    public readonly code: string,
+    status: 400 | 401 | 403 | 404 | 409 | 413 | 415 | 429 | 500 | 503,
+    code: string,
     message: string,
-    public readonly retryable = false,
+    retryable = false,
   ) {
     super(message);
+    this.status = status;
+    this.code = code;
+    this.retryable = retryable;
   }
 }
 

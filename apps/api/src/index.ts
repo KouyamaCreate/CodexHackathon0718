@@ -4,7 +4,15 @@ import { logger } from 'hono/logger';
 import { ApiException, apiError, booleanToInt, nowIso, parseJson, type ApiContext } from './lib/http';
 import { issueSession, requireSession } from './lib/session';
 import { validatedImageStream } from './lib/uploads';
+import { rescaleNutrition, sumNutrition, type NutritionVector } from './lib/nutrition.ts';
+import {
+  rankCandidates,
+  tasteContribution,
+  type RecommendationCandidate,
+  type TasteFeature,
+} from './lib/scoring.ts';
 import { MockAiProvider } from './providers/mock-ai';
+import { MOCK_CANDIDATES } from './providers/mock-candidates.ts';
 import type { Bindings, MealAnalysis, NutritionFacts, Variables } from './types';
 
 const app = new Hono<{ Bindings: Bindings; Variables: Variables }>();
@@ -15,6 +23,16 @@ app.use('*', async (c, next) => {
   c.header('x-request-id', c.get('requestId'));
 });
 app.use('*', logger());
+app.use('/api/*', async (c, next) => {
+  await next();
+  const today = nowIso().slice(0, 10);
+  c.executionCtx.waitUntil(
+    c.env.DB.prepare(
+      `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, 'api_requests', 1)
+       ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + 1`
+    ).bind(today).run().catch(() => undefined),
+  );
+});
 app.use('*', async (c, next) => {
   const allowed = (c.env.ALLOWED_ORIGINS ?? 'http://localhost:5173')
     .split(',').map((origin) => origin.trim()).filter(Boolean);
@@ -66,6 +84,8 @@ app.use('/api/images/*', requireSession);
 app.use('/api/meals/*', requireSession);
 app.use('/api/meals', requireSession);
 app.use('/api/memories', requireSession);
+app.use('/api/taste-profile', requireSession);
+app.use('/api/recommendations', requireSession);
 
 app.post('/api/uploads', async (c) => {
   const sessionId = c.get('sessionId')!;
@@ -86,10 +106,13 @@ app.post('/api/uploads', async (c) => {
     httpMetadata: { contentType: mime },
     customMetadata: { ownerSessionId: sessionId, uploadedAt: nowIso() },
   });
-  await c.env.DB.prepare(
-    `INSERT INTO uploads (image_key, session_id, content_type, byte_size, kind, created_at)
-     VALUES (?, ?, ?, ?, 'original', ?)`
-  ).bind(key, sessionId, mime, size, nowIso()).run();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO uploads (image_key, session_id, content_type, byte_size, kind, created_at)
+       VALUES (?, ?, ?, ?, 'original', ?)`
+    ).bind(key, sessionId, mime, size, nowIso()),
+    usageIncrement(c as ApiContext, 'image_upload_bytes', size),
+  ]);
   return c.json({ imageKey: key, contentType: mime, size }, 201);
 });
 
@@ -108,6 +131,7 @@ app.get('/api/images/:key{.+}', async (c) => {
   object.writeHttpMetadata(headers);
   headers.set('etag', object.httpEtag);
   headers.set('cache-control', 'private, max-age=3600');
+  if (!('body' in object)) return new Response(null, { status: 304, headers });
   return new Response(object.body, { headers });
 });
 
@@ -122,10 +146,109 @@ app.post('/api/meals/analyze', async (c) => {
   if ((c.env.AI_PROVIDER ?? 'mock') !== 'mock') {
     throw new ApiException(503, 'AI_PROVIDER_UNAVAILABLE', 'Azure AI連携は準備中です', true);
   }
+  await consumeTextCall(c as ApiContext);
   const analysis = await new MockAiProvider().analyzeMeal({ imageKey: input.imageKey });
   const mealId = crypto.randomUUID();
   await saveAnalysis(c as ApiContext, mealId, sessionId, input.imageKey, analysis);
   return c.json({ mealId, analysis }, 201);
+});
+
+app.post('/api/meals/:id/recalculate', async (c) => {
+  const mealId = c.req.param('id');
+  await ownedMeal(c as ApiContext, mealId);
+  const body = await c.req.json<{
+    items?: Array<{ id?: string; name?: string; grams?: number }>;
+  }>().catch(() => ({}));
+  if (!Array.isArray(body.items) || body.items.length < 1 || body.items.length > 5) {
+    throw new ApiException(400, 'INVALID_MEAL_ITEMS', '1〜5品の修正内容を指定してください');
+  }
+  const stored = await c.env.DB.prepare('SELECT * FROM meal_items WHERE meal_id = ? ORDER BY rowid')
+    .bind(mealId).all<Record<string, unknown>>();
+  const byId = new Map(stored.results.map((item) => [String(item.id), item]));
+  const requestedIds = body.items.map((item) => item.id).filter((id): id is string => typeof id === 'string');
+  if (new Set(requestedIds).size !== requestedIds.length) {
+    throw new ApiException(400, 'DUPLICATE_MEAL_ITEM', '同じ品目を複数回指定できません');
+  }
+  const updates: D1PreparedStatement[] = [];
+  const nextNutrition: NutritionVector[] = [];
+  for (const change of body.items) {
+    const current = change.id ? byId.get(change.id) : undefined;
+    if (!current) throw new ApiException(400, 'INVALID_MEAL_ITEM', '修正対象の品目が見つかりません');
+    const grams = change.grams ?? Number(current.grams);
+    if (!Number.isFinite(grams) || grams < 1 || grams > 2000) {
+      throw new ApiException(400, 'INVALID_GRAMS', '量は1〜2000gで指定してください');
+    }
+    const currentNutrition = parseJson<NutritionVector>(String(current.nutrition_json), {
+      kcal: 0, proteinG: 0, fatG: 0, carbsG: 0, saltG: 0, fiberG: 0,
+    });
+    const nutrition = rescaleNutrition(currentNutrition, Number(current.grams), grams);
+    nextNutrition.push(nutrition);
+    updates.push(c.env.DB.prepare(
+      `UPDATE meal_items SET name = ?, grams = ?, nutrition_json = ?, user_corrected = 1
+       WHERE id = ? AND meal_id = ?`
+    ).bind(
+      typeof change.name === 'string' ? change.name.trim().slice(0, 100) || current.name : current.name,
+      grams,
+      JSON.stringify(nutrition),
+      current.id,
+      mealId,
+    ));
+  }
+  const changedIds = new Set(requestedIds);
+  for (const item of stored.results) {
+    if (!changedIds.has(String(item.id))) {
+      nextNutrition.push(parseJson<NutritionVector>(String(item.nutrition_json), {
+        kcal: 0, proteinG: 0, fatG: 0, carbsG: 0, saltG: 0, fiberG: 0,
+      }));
+    }
+  }
+  const total = sumNutrition(nextNutrition);
+  updates.push(c.env.DB.prepare(
+    `UPDATE meals SET total_kcal = ?, protein_g = ?, fat_g = ?, carbs_g = ?, salt_g = ?, fiber_g = ?
+     WHERE id = ?`
+  ).bind(total.kcal, total.proteinG, total.fatG, total.carbsG, total.saltG, total.fiberG, mealId));
+  await c.env.DB.batch(updates);
+  const items = await c.env.DB.prepare('SELECT * FROM meal_items WHERE meal_id = ? ORDER BY rowid')
+    .bind(mealId).all<Record<string, unknown>>();
+  return c.json({ meal: mapMeal(await ownedMeal(c as ApiContext, mealId)), items: items.results.map(mapItem) });
+});
+
+app.post('/api/meals/:id/generated-image', async (c) => {
+  const mealId = c.req.param('id');
+  const meal = await ownedMeal(c as ApiContext, mealId);
+  const sessionId = c.get('sessionId')!;
+  const maxImages = Number(c.env.MAX_GENERATED_IMAGES_PER_SESSION ?? 2);
+  const today = nowIso().slice(0, 10);
+  const usage = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS count FROM uploads
+     WHERE session_id = ? AND kind = 'generated' AND created_at >= ?`
+  ).bind(sessionId, `${today}T00:00:00.000Z`).first<{ count: number }>();
+  if ((usage?.count ?? 0) >= maxImages) {
+    throw new ApiException(429, 'GENERATED_IMAGE_DAILY_LIMIT', '本日の生成画像保存上限に達しました');
+  }
+  const maxBytes = Number(c.env.MAX_UPLOAD_BYTES ?? 2 * 1024 * 1024);
+  const { body, mime, size } = await validatedImageStream(c.req.raw, maxBytes);
+  const imageStyle = c.req.header('x-image-style') ?? 'natural';
+  if (!['natural', 'editorial'].includes(imageStyle)) {
+    throw new ApiException(400, 'INVALID_IMAGE_STYLE', '画像加工はnaturalまたはeditorialを指定してください');
+  }
+  const extension = mime === 'image/jpeg' ? 'jpg' : mime.split('/')[1];
+  const key = `generated/${sessionId}/${crypto.randomUUID()}.${extension}`;
+  await c.env.IMAGES.put(key, body, {
+    httpMetadata: { contentType: mime },
+    customMetadata: { ownerSessionId: sessionId, mealId, uploadedAt: nowIso() },
+  });
+  const createdAt = nowIso();
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      `INSERT INTO uploads (image_key, session_id, content_type, byte_size, kind, created_at)
+       VALUES (?, ?, ?, ?, 'generated', ?)`
+    ).bind(key, sessionId, mime, size, createdAt),
+    c.env.DB.prepare('UPDATE meals SET generated_image_key = ?, image_style = ? WHERE id = ? AND session_id = ?')
+      .bind(key, imageStyle, meal.id, sessionId),
+    usageIncrement(c as ApiContext, 'image_upload_bytes', size),
+  ]);
+  return c.json({ imageKey: key, contentType: mime, size }, 201);
 });
 
 app.get('/api/meals', async (c) => {
@@ -185,6 +308,59 @@ app.get('/api/memories', async (c) => {
   return c.json({ meals: result.results.map(mapMeal) });
 });
 
+app.get('/api/taste-profile', async (c) => {
+  const sessionId = c.get('sessionId')!;
+  const profile = await rebuildTasteProfile(c as ApiContext, sessionId);
+  return c.json({
+    features: profile.sort((left, right) => right.weight - left.weight).slice(0, 20),
+    summary: profile.length === 0
+      ? '評価を保存すると好みが表示されます'
+      : `特に「${profile.sort((left, right) => right.weight - left.weight).slice(0, 3).map((item) => item.feature).join('・')}」を好む傾向です`,
+  });
+});
+
+app.post('/api/recommendations', async (c) => {
+  const sessionId = c.get('sessionId')!;
+  const input = await c.req.json<{
+    candidates?: RecommendationCandidate[];
+    nutrientTargets?: Partial<NutritionVector>;
+    nutrientConsumed?: Partial<NutritionVector>;
+    mealPeriod?: 'breakfast' | 'lunch' | 'dinner' | 'late-night';
+  }>().catch(() => ({}));
+  const providedCandidates = Array.isArray(input.candidates)
+    ? input.candidates.filter(isRecommendationCandidate).slice(0, 50)
+    : [];
+  const candidates = providedCandidates.length > 0
+    ? providedCandidates
+    : MOCK_CANDIDATES;
+  const profile = await rebuildTasteProfile(c as ApiContext, sessionId);
+  const ranked = rankCandidates(candidates, {
+    tasteProfile: profile,
+    nutrientTargets: input.nutrientTargets ?? { proteinG: 65, fiberG: 20, carbsG: 250 },
+    nutrientConsumed: input.nutrientConsumed ?? await todayNutrition(c as ApiContext, sessionId),
+    mealPeriod: input.mealPeriod ?? currentMealPeriod(),
+  });
+  const createdAt = nowIso();
+  if (ranked.length > 0) {
+    await c.env.DB.batch(ranked.map((candidate) => {
+      const reason = recommendationReason(candidate);
+      return c.env.DB.prepare(
+        `INSERT INTO recommendations
+         (id, session_id, candidate_id, score, score_breakdown_json, reason, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(
+        crypto.randomUUID(), sessionId, candidate.id, candidate.score,
+        JSON.stringify(candidate.scoreBreakdown), reason, createdAt,
+      );
+    }));
+  }
+  return c.json({
+    recommendations: ranked.map((candidate) => ({ ...candidate, reason: recommendationReason(candidate) })),
+    generatedAt: createdAt,
+    mode: providedCandidates.length ? 'provided-candidates' : 'mock-candidates',
+  });
+});
+
 app.notFound((c) => apiError(c as ApiContext, new ApiException(404, 'NOT_FOUND', 'APIが見つかりません')));
 
 async function ownedMeal(c: ApiContext, id: string): Promise<Record<string, unknown>> {
@@ -192,6 +368,122 @@ async function ownedMeal(c: ApiContext, id: string): Promise<Record<string, unkn
     .bind(id, c.get('sessionId')).first<Record<string, unknown>>();
   if (!meal) throw new ApiException(404, 'MEAL_NOT_FOUND', '食事が見つかりません');
   return meal;
+}
+
+async function consumeTextCall(c: ApiContext): Promise<void> {
+  const sessionId = c.get('sessionId')!;
+  const today = nowIso().slice(0, 10);
+  const sessionLimit = Number(c.env.MAX_TEXT_CALLS_PER_SESSION ?? 5);
+  const globalLimit = Number(c.env.MAX_TEXT_CALLS_GLOBAL ?? 1000);
+  await c.env.DB.prepare(
+    `UPDATE sessions SET daily_text_calls = 0, daily_image_calls = 0, counter_date = ?
+     WHERE id = ? AND counter_date <> ?`
+  ).bind(today, sessionId, today).run();
+  const session = await c.env.DB.prepare('SELECT daily_text_calls FROM sessions WHERE id = ?')
+    .bind(sessionId).first<{ daily_text_calls: number }>();
+  if ((session?.daily_text_calls ?? sessionLimit) >= sessionLimit) {
+    throw new ApiException(429, 'TEXT_DAILY_LIMIT', '本日の解析上限に達しました');
+  }
+  const global = await c.env.DB.prepare(
+    `SELECT value FROM daily_usage WHERE usage_date = ? AND metric = 'azure_text_calls'`
+  ).bind(today).first<{ value: number }>();
+  if ((global?.value ?? 0) >= globalLimit) {
+    throw new ApiException(503, 'LIVE_AI_PAUSED', '本日のライブAI上限に達したためデモモードへ切り替えます');
+  }
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE sessions SET daily_text_calls = daily_text_calls + 1 WHERE id = ?').bind(sessionId),
+    c.env.DB.prepare(
+      `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, 'azure_text_calls', 1)
+       ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + 1`
+    ).bind(today),
+  ]);
+}
+
+function usageIncrement(c: ApiContext, metric: string, value = 1): D1PreparedStatement {
+  return c.env.DB.prepare(
+    `INSERT INTO daily_usage (usage_date, metric, value) VALUES (?, ?, ?)
+     ON CONFLICT(usage_date, metric) DO UPDATE SET value = value + excluded.value`
+  ).bind(nowIso().slice(0, 10), metric, value);
+}
+
+async function rebuildTasteProfile(c: ApiContext, sessionId: string): Promise<TasteFeature[]> {
+  const result = await c.env.DB.prepare(
+    `SELECT m.rating, m.eaten_at, mi.tags_json
+     FROM meals m JOIN meal_items mi ON mi.meal_id = m.id
+     WHERE m.session_id = ? AND m.rating IS NOT NULL
+     ORDER BY m.eaten_at DESC LIMIT 200`
+  ).bind(sessionId).all<{ rating: number; eaten_at: string; tags_json: string }>();
+  const aggregate = new Map<string, { weight: number; evidenceCount: number }>();
+  for (const row of result.results) {
+    const contribution = tasteContribution(row.rating, row.eaten_at);
+    for (const feature of parseJson<string[]>(row.tags_json, [])) {
+      const current = aggregate.get(feature) ?? { weight: 0, evidenceCount: 0 };
+      current.weight += contribution;
+      current.evidenceCount += 1;
+      aggregate.set(feature, current);
+    }
+  }
+  const profile = Array.from(aggregate, ([feature, value]) => ({
+    feature,
+    weight: Math.round(Math.max(-2, Math.min(2, value.weight / value.evidenceCount)) * 1000) / 1000,
+    evidenceCount: value.evidenceCount,
+  }));
+  const now = nowIso();
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM taste_profiles WHERE session_id = ?').bind(sessionId),
+    ...profile.map((item) => c.env.DB.prepare(
+      `INSERT INTO taste_profiles (session_id, feature, weight, evidence_count, updated_at)
+       VALUES (?, ?, ?, ?, ?)`
+    ).bind(sessionId, item.feature, item.weight, item.evidenceCount, now)),
+  ]);
+  return profile;
+}
+
+async function todayNutrition(c: ApiContext, sessionId: string): Promise<Partial<NutritionVector>> {
+  const start = `${nowIso().slice(0, 10)}T00:00:00.000Z`;
+  return await c.env.DB.prepare(
+    `SELECT COALESCE(SUM(protein_g), 0) AS proteinG,
+            COALESCE(SUM(fiber_g), 0) AS fiberG,
+            COALESCE(SUM(carbs_g), 0) AS carbsG
+     FROM meals WHERE session_id = ? AND eaten_at >= ?`
+  ).bind(sessionId, start).first<Partial<NutritionVector>>() ?? {};
+}
+
+function currentMealPeriod(date = new Date()): 'breakfast' | 'lunch' | 'dinner' | 'late-night' {
+  const hour = date.getHours();
+  if (hour < 10) return 'breakfast';
+  if (hour < 15) return 'lunch';
+  if (hour < 22) return 'dinner';
+  return 'late-night';
+}
+
+function recommendationReason(candidate: RecommendationCandidate & { scoreBreakdown: { taste: number; nutrition: number; distance: number } }): string {
+  const strengths = [
+    { label: '好みに合う', value: candidate.scoreBreakdown.taste },
+    { label: '不足栄養を補える', value: candidate.scoreBreakdown.nutrition },
+    { label: '近くて行きやすい', value: candidate.scoreBreakdown.distance },
+  ].sort((left, right) => right.value - left.value).slice(0, 2);
+  return `${strengths.map((item) => item.label).join('うえ、')}ためおすすめです。`;
+}
+
+function isRecommendationCandidate(value: unknown): value is RecommendationCandidate {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<RecommendationCandidate>;
+  const nutrition = candidate.nutrition as Partial<NutritionVector> | undefined;
+  return typeof candidate.id === 'string'
+    && candidate.id.length > 0
+    && typeof candidate.name === 'string'
+    && candidate.name.length > 0
+    && Array.isArray(candidate.tags)
+    && candidate.tags.every((tag) => typeof tag === 'string')
+    && typeof candidate.distanceMeters === 'number'
+    && Number.isFinite(candidate.distanceMeters)
+    && candidate.distanceMeters >= 0
+    && Array.isArray(candidate.mealPeriods)
+    && candidate.mealPeriods.every((period) => ['breakfast', 'lunch', 'dinner', 'late-night'].includes(period))
+    && nutrition !== undefined
+    && ['kcal', 'proteinG', 'fatG', 'carbsG', 'saltG', 'fiberG']
+      .every((key) => Number.isFinite(nutrition[key as keyof NutritionVector]));
 }
 
 function totals(analysis: MealAnalysis): NutritionFacts {

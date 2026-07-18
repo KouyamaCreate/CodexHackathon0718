@@ -43,6 +43,9 @@ export type Bindings = {
   AI_PROVIDER?: 'mock' | 'azure';
   MAX_UPLOAD_BYTES?: string;
   MAX_UPLOADS_PER_SESSION?: string;
+  MAX_GENERATED_IMAGES_PER_SESSION?: string;
+  MAX_TEXT_CALLS_PER_SESSION?: string;
+  MAX_TEXT_CALLS_GLOBAL?: string;
 };
 
 export type Variables = {

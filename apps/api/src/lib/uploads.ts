@@ -1,4 +1,4 @@
-import { ApiException } from './http';
+import { ApiException } from './http.ts';
 
 const ALLOWED_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 
@@ -30,15 +30,28 @@ export async function validatedImageStream(
   if (!request.body) throw new ApiException(400, 'IMAGE_REQUIRED', '画像がありません');
 
   const reader = request.body.getReader();
-  const first = await reader.read();
-  if (first.done || !first.value || first.value.length < 12 || !hasValidMagic(first.value, mime)) {
+  const prefixChunks: Uint8Array[] = [];
+  let prefixSize = 0;
+  while (prefixSize < 12) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    prefixChunks.push(chunk.value);
+    prefixSize += chunk.value.length;
+  }
+  const prefix = new Uint8Array(prefixSize);
+  let offset = 0;
+  for (const chunk of prefixChunks) {
+    prefix.set(chunk, offset);
+    offset += chunk.length;
+  }
+  if (prefixSize < 12 || !hasValidMagic(prefix, mime)) {
     await reader.cancel();
     throw new ApiException(415, 'INVALID_IMAGE_BYTES', '画像ファイルの内容を確認できません');
   }
-  let seen = first.value.length;
+  let seen = prefixSize;
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.enqueue(first.value!);
+      for (const chunk of prefixChunks) controller.enqueue(chunk);
     },
     async pull(controller) {
       const chunk = await reader.read();

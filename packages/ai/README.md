@@ -43,3 +43,26 @@ npm run smoke -- ../../.dev.vars
 
 The smoke test prints feature status only. It never prints credentials or full
 upstream response bodies.
+
+Deployment names can be tested without editing `.dev.vars`:
+
+```bash
+npm run smoke -- ../../.dev.vars \
+  --text-deployment=gpt-5.6-sol \
+  --image-deployment=gpt-image-2 \
+  --web
+```
+
+To verify vision analysis and image editing with a local test image:
+
+```bash
+npm run smoke -- ../../.dev.vars \
+  --text-deployment=gpt-5.6-sol \
+  --image-deployment=gpt-image-2 \
+  --analyze-image=/absolute/path/input.jpg \
+  --edit-image=/absolute/path/input.jpg \
+  --image-output=/absolute/path/output.png
+```
+
+The image payload and Azure response body are not printed. `--image-output`
+is optional; omit it when only API compatibility needs to be checked.

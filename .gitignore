@@ -1,0 +1,15 @@
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
+.env.*
+!.env.example
+.serena/
+.wrangler/
+node_modules/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.log
+

@@ -253,8 +253,15 @@ app.post('/api/meals/:id/generated-image', async (c) => {
 
 app.get('/api/meals', async (c) => {
   const sessionId = c.get('sessionId')!;
-  const limit = Math.min(Math.max(Number(c.req.query('limit') ?? 20), 1), 20);
+  const requestedLimit = Number(c.req.query('limit') ?? 20);
+  if (!Number.isInteger(requestedLimit) || requestedLimit < 1) {
+    throw new ApiException(400, 'INVALID_PAGE_LIMIT', '取得件数は1〜20の整数で指定してください');
+  }
+  const limit = Math.min(requestedLimit, 20);
   const cursor = c.req.query('cursor') ?? '9999-12-31T23:59:59.999Z';
+  if (cursor !== '9999-12-31T23:59:59.999Z' && !Number.isFinite(Date.parse(cursor))) {
+    throw new ApiException(400, 'INVALID_CURSOR', 'ページ位置が不正です');
+  }
   const meals = await c.env.DB.prepare(
     `SELECT * FROM meals WHERE session_id = ? AND eaten_at < ?
      ORDER BY eaten_at DESC LIMIT ?`
@@ -280,6 +287,15 @@ app.patch('/api/meals/:id', async (c) => {
   const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
   if (body.rating !== undefined && (!Number.isInteger(body.rating) || Number(body.rating) < 1 || Number(body.rating) > 5)) {
     throw new ApiException(400, 'INVALID_RATING', '評価は1〜5で指定してください');
+  }
+  if (body.wouldEatAgain !== undefined && typeof body.wouldEatAgain !== 'boolean') {
+    throw new ApiException(400, 'INVALID_WOULD_EAT_AGAIN', 'また食べたい設定は真偽値で指定してください');
+  }
+  if (body.showInMemories !== undefined && typeof body.showInMemories !== 'boolean') {
+    throw new ApiException(400, 'INVALID_MEMORY_SETTING', '思い出表示設定は真偽値で指定してください');
+  }
+  if (body.memo !== undefined && typeof body.memo !== 'string') {
+    throw new ApiException(400, 'INVALID_MEMO', 'メモは文字列で指定してください');
   }
   const memo = typeof body.memo === 'string' ? body.memo.slice(0, 500) : null;
   await c.env.DB.prepare(
@@ -336,9 +352,12 @@ app.post('/api/recommendations', async (c) => {
   const profile = await rebuildTasteProfile(c as ApiContext, sessionId);
   const ranked = rankCandidates(candidates, {
     tasteProfile: profile,
-    nutrientTargets: input.nutrientTargets ?? { proteinG: 65, fiberG: 20, carbsG: 250 },
-    nutrientConsumed: input.nutrientConsumed ?? await todayNutrition(c as ApiContext, sessionId),
-    mealPeriod: input.mealPeriod ?? currentMealPeriod(),
+    nutrientTargets: sanitizeNutritionInput(input.nutrientTargets, { proteinG: 65, fiberG: 20, carbsG: 250 }),
+    nutrientConsumed: sanitizeNutritionInput(
+      input.nutrientConsumed,
+      await todayNutrition(c as ApiContext, sessionId),
+    ),
+    mealPeriod: isMealPeriod(input.mealPeriod) ? input.mealPeriod : currentMealPeriod(),
   });
   const createdAt = nowIso();
   if (ranked.length > 0) {
@@ -475,6 +494,7 @@ function isRecommendationCandidate(value: unknown): value is RecommendationCandi
     && typeof candidate.name === 'string'
     && candidate.name.length > 0
     && Array.isArray(candidate.tags)
+    && candidate.tags.length <= 20
     && candidate.tags.every((tag) => typeof tag === 'string')
     && typeof candidate.distanceMeters === 'number'
     && Number.isFinite(candidate.distanceMeters)
@@ -483,7 +503,27 @@ function isRecommendationCandidate(value: unknown): value is RecommendationCandi
     && candidate.mealPeriods.every((period) => ['breakfast', 'lunch', 'dinner', 'late-night'].includes(period))
     && nutrition !== undefined
     && ['kcal', 'proteinG', 'fatG', 'carbsG', 'saltG', 'fiberG']
-      .every((key) => Number.isFinite(nutrition[key as keyof NutritionVector]));
+      .every((key) => {
+        const amount = nutrition[key as keyof NutritionVector];
+        return Number.isFinite(amount) && Number(amount) >= 0;
+      });
+}
+
+function sanitizeNutritionInput(
+  value: Partial<NutritionVector> | undefined,
+  fallback: Partial<NutritionVector>,
+): Partial<NutritionVector> {
+  if (!value || typeof value !== 'object') return fallback;
+  const result: Partial<NutritionVector> = {};
+  for (const key of ['kcal', 'proteinG', 'fatG', 'carbsG', 'saltG', 'fiberG'] as const) {
+    const amount = value[key];
+    if (typeof amount === 'number' && Number.isFinite(amount) && amount >= 0) result[key] = amount;
+  }
+  return Object.keys(result).length > 0 ? result : fallback;
+}
+
+function isMealPeriod(value: unknown): value is 'breakfast' | 'lunch' | 'dinner' | 'late-night' {
+  return typeof value === 'string' && ['breakfast', 'lunch', 'dinner', 'late-night'].includes(value);
 }
 
 function totals(analysis: MealAnalysis): NutritionFacts {

@@ -238,11 +238,21 @@ function normalizeRecommendation(item: RawRecommendation, area: string, index: n
     shopName: ["PHO STAND 23", "日々ごはん", "ソウル食堂"][index] ?? "近くのお店",
     area,
     walkMinutes: Math.max(1, Math.round((item.distanceMeters ?? 600) / 80)),
-    score: Math.round(item.score),
+    score: toPercent(item.score),
     reason: item.reason,
     tags: item.tags?.slice(0, 3) ?? [],
-    breakdown: { ...item.scoreBreakdown, timing: item.scoreBreakdown.timeFit },
+    breakdown: {
+      taste: toPercent(item.scoreBreakdown.taste),
+      nutrition: toPercent(item.scoreBreakdown.nutrition),
+      distance: toPercent(item.scoreBreakdown.distance),
+      timing: toPercent(item.scoreBreakdown.timeFit),
+      novelty: toPercent(item.scoreBreakdown.novelty),
+    },
   };
+}
+
+function toPercent(value: number): number {
+  return Math.round(Math.max(0, Math.min(100, value <= 1 ? value * 100 : value)));
 }
 
 function imageUrl(key: string) {

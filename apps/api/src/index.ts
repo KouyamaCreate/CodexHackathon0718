@@ -45,7 +45,12 @@ app.use('*', async (c, next) => {
   return cors({
     origin: (origin) => allowed.includes(origin) ? origin : allowed[0],
     credentials: true,
-    allowHeaders: ['Authorization', 'Content-Type', 'If-None-Match'],
+    allowHeaders: [
+      'Authorization',
+      'Content-Type',
+      'If-None-Match',
+      'X-Image-Style',
+    ],
     exposeHeaders: ['Content-Length', 'ETag', 'X-Request-Id'],
     maxAge: 86400,
   })(c, next);
@@ -86,7 +91,7 @@ app.get('/api/health', async (c) => {
     await c.env.IMAGES.head('__healthcheck__');
     r2 = true;
   } catch {}
-  const configured = Boolean(c.env.SESSION_SIGNING_SECRET);
+  const configured = Boolean(c.env.SESSION_SIGNING_SECRET || c.env.ADMIN_SECRET);
   return c.json({
     status: d1 && r2 && configured ? 'ok' : 'degraded',
     services: { d1, r2, sessionSigning: configured, aiProvider: c.env.AI_PROVIDER ?? 'mock' },

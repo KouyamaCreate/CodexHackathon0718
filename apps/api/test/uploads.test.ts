@@ -26,7 +26,7 @@ function fragmentedRequest(bytes: Uint8Array, contentType: string): Request {
 test('断片化されたJPEGストリームを検証後も欠損なく渡す', async () => {
   const bytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   const result = await validatedImageStream(fragmentedRequest(bytes, 'image/jpeg'), 100);
-  assert.deepEqual(new Uint8Array(await new Response(result.body).arrayBuffer()), bytes);
+  assert.deepEqual(result.body, bytes);
 });
 
 test('Content-Typeと実データが異なる画像を拒否する', async () => {

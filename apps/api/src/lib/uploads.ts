@@ -15,7 +15,7 @@ function hasValidMagic(bytes: Uint8Array, mime: string): boolean {
 export async function validatedImageStream(
   request: Request,
   maxBytes: number,
-): Promise<{ body: ReadableStream<Uint8Array>; mime: string; size: number }> {
+): Promise<{ body: Uint8Array; mime: string; size: number }> {
   const mime = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
   if (!ALLOWED_TYPES.has(mime)) {
     throw new ApiException(415, 'UNSUPPORTED_IMAGE_TYPE', 'JPEG、PNG、WebPのみアップロードできます');
@@ -30,46 +30,26 @@ export async function validatedImageStream(
   if (!request.body) throw new ApiException(400, 'IMAGE_REQUIRED', '画像がありません');
 
   const reader = request.body.getReader();
-  const prefixChunks: Uint8Array[] = [];
-  let prefixSize = 0;
-  while (prefixSize < 12) {
+  const chunks: Uint8Array[] = [];
+  let seen = 0;
+  while (true) {
     const chunk = await reader.read();
     if (chunk.done) break;
-    prefixChunks.push(chunk.value);
-    prefixSize += chunk.value.length;
+    seen += chunk.value.length;
+    if (seen > maxBytes) {
+      await reader.cancel();
+      throw new ApiException(413, 'IMAGE_TOO_LARGE', '画像サイズが上限を超えました');
+    }
+    chunks.push(chunk.value);
   }
-  const prefix = new Uint8Array(prefixSize);
+  const body = new Uint8Array(seen);
   let offset = 0;
-  for (const chunk of prefixChunks) {
-    prefix.set(chunk, offset);
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
     offset += chunk.length;
   }
-  if (prefixSize < 12 || !hasValidMagic(prefix, mime)) {
-    await reader.cancel();
+  if (seen < 12 || !hasValidMagic(body.subarray(0, 12), mime)) {
     throw new ApiException(415, 'INVALID_IMAGE_BYTES', '画像ファイルの内容を確認できません');
   }
-  let seen = prefixSize;
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const chunk of prefixChunks) controller.enqueue(chunk);
-    },
-    async pull(controller) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        controller.close();
-        return;
-      }
-      seen += chunk.value.length;
-      if (seen > maxBytes) {
-        await reader.cancel();
-        controller.error(new ApiException(413, 'IMAGE_TOO_LARGE', '画像サイズが上限を超えました'));
-        return;
-      }
-      controller.enqueue(chunk.value);
-    },
-    cancel(reason) {
-      return reader.cancel(reason);
-    },
-  });
   return { body, mime, size: declaredSize };
 }

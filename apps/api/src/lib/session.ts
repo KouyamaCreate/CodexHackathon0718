@@ -6,6 +6,10 @@ import type { Bindings, Variables } from '../types';
 const COOKIE_NAME = 'meshinext_session';
 const encoder = new TextEncoder();
 
+function sessionSecret(c: ApiContext): string {
+  return c.env.SESSION_SIGNING_SECRET || c.env.ADMIN_SECRET || '';
+}
+
 function base64Url(bytes: ArrayBuffer): string {
   const binary = String.fromCharCode(...new Uint8Array(bytes));
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
@@ -25,11 +29,12 @@ async function signature(sessionId: string, secret: string): Promise<string> {
 export async function issueSession(
   c: ApiContext,
 ): Promise<{ sessionId: string; sessionToken: string }> {
-  if (!c.env.SESSION_SIGNING_SECRET || c.env.SESSION_SIGNING_SECRET.length < 32) {
+  const secret = sessionSecret(c);
+  if (secret.length < 32) {
     throw new ApiException(500, 'SERVER_MISCONFIGURED', 'セッション設定が不足しています');
   }
   const id = crypto.randomUUID();
-  const value = `${id}.${await signature(id, c.env.SESSION_SIGNING_SECRET)}`;
+  const value = `${id}.${await signature(id, secret)}`;
   const now = nowIso();
   await c.env.DB.prepare(
     `INSERT INTO sessions (id, created_at, last_seen_at, counter_date)
@@ -56,7 +61,7 @@ async function verifiedSessionId(c: ApiContext): Promise<string | null> {
   if (separator < 1) return null;
   const id = value.slice(0, separator);
   const supplied = value.slice(separator + 1);
-  const expected = await signature(id, c.env.SESSION_SIGNING_SECRET);
+  const expected = await signature(id, sessionSecret(c));
   if (supplied.length !== expected.length) return null;
   const valid = crypto.subtle.timingSafeEqual(
     encoder.encode(supplied),

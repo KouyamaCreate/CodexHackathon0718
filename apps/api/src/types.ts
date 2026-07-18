@@ -68,7 +68,8 @@ export interface AiProvider {
 export type Bindings = {
   DB: D1Database;
   IMAGES: R2Bucket;
-  SESSION_SIGNING_SECRET: string;
+  SESSION_SIGNING_SECRET?: string;
+  ADMIN_SECRET?: string;
   ALLOWED_ORIGINS?: string;
   AI_PROVIDER?: 'mock' | 'azure';
   AZURE_OPENAI_ENDPOINT?: string;

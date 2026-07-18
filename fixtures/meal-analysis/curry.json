@@ -1,0 +1,29 @@
+{
+  "mealTitle": "自家製チキンカレー",
+  "items": [
+    {
+      "name": "チキンカレー",
+      "ingredients": ["鶏肉", "玉ねぎ", "カレールー"],
+      "estimatedGrams": 260,
+      "minGrams": 210,
+      "maxGrams": 320,
+      "confidence": 0.81,
+      "alternatives": ["ポークカレー", "ビーフカレー"],
+      "tags": ["カレー", "鶏肉", "煮る", "スパイシー"]
+    },
+    {
+      "name": "白飯",
+      "ingredients": ["米"],
+      "estimatedGrams": 200,
+      "minGrams": 160,
+      "maxGrams": 240,
+      "confidence": 0.94,
+      "alternatives": [],
+      "tags": ["米", "主食"]
+    }
+  ],
+  "visibleEvidence": ["茶色いカレーソース", "一口大の肉", "白飯"],
+  "warnings": ["肉の種類とルーの配合は写真だけでは確定できません"],
+  "overallConfidence": 0.83
+}
+

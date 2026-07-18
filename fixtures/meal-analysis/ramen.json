@@ -1,0 +1,19 @@
+{
+  "mealTitle": "醤油ラーメン",
+  "items": [
+    {
+      "name": "醤油ラーメン",
+      "ingredients": ["中華麺", "醤油スープ", "チャーシュー", "ねぎ", "メンマ"],
+      "estimatedGrams": 650,
+      "minGrams": 520,
+      "maxGrams": 780,
+      "confidence": 0.89,
+      "alternatives": ["鶏ガラ中華そば", "塩ラーメン"],
+      "tags": ["中華", "麺", "汁物", "濃い味"]
+    }
+  ],
+  "visibleEvidence": ["褐色の透明なスープ", "中華麺", "チャーシュー", "ねぎ"],
+  "warnings": ["スープの摂取量によって食塩相当量が大きく変わります"],
+  "overallConfidence": 0.89
+}
+

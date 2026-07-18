@@ -1,0 +1,13 @@
+# Copy this file to .dev.vars for local development.
+# Never commit .dev.vars or real credentials.
+AZURE_OPENAI_ENDPOINT=https://YOUR-RESOURCE.openai.azure.com
+AZURE_OPENAI_API_KEY=replace-me
+
+# Azure deployment names are user-defined and may differ from model IDs.
+AZURE_OPENAI_TEXT_DEPLOYMENT=your-gpt-5-6-sol-deployment
+AZURE_OPENAI_IMAGE_DEPLOYMENT=your-gpt-image-2-deployment
+AZURE_OPENAI_IMAGE_API_VERSION=2025-04-01
+AZURE_WEB_SEARCH_TOOL=web_search
+
+SESSION_SIGNING_SECRET=replace-with-a-long-random-value
+AI_PROVIDER=mock

@@ -2,6 +2,11 @@
 
 Worker-compatible Azure OpenAI adapter for MeshiNext.
 
+`AzureCloudflareAiProvider` bridges the API Worker's R2 `imageKey` contract to
+Azure image inputs. Meal analysis intentionally makes two text-model requests:
+one vision analysis and one Web Search-backed nutrition lookup. Count both
+requests when enforcing global Azure usage limits.
+
 ## Environment
 
 Required for GPT-5.6:

@@ -1,5 +1,14 @@
 export { AzureAiProvider } from "./client.ts";
 export type { AzureAiProviderOptions } from "./client.ts";
+export { AzureCloudflareAiProvider } from "./cloudflare-adapter.ts";
+export type {
+  CloudflareImageBucket,
+  CloudflareImageObject,
+  WorkerAiProvider,
+  WorkerMealAnalysis,
+  WorkerNutritionFacts,
+  WorkerNutritionLookupResult,
+} from "./cloudflare-adapter.ts";
 export { loadAzureAiConfig } from "./config.ts";
 export type { AzureAiConfig, AzureAiEnvironment } from "./config.ts";
 export { AzureAiError } from "./errors.ts";
@@ -37,4 +46,3 @@ export type {
   RecommendationInput,
   WebSearchStatus,
 } from "./types.ts";
-

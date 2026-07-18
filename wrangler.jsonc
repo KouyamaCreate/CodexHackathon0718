@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "meshinext-api",
+  "main": "apps/api/src/index.ts",
+  "compatibility_date": "2026-07-18",
+  "workers_dev": true,
+  "vars": {
+    "AI_PROVIDER": "mock",
+    "ALLOWED_ORIGINS": "http://localhost:5173",
+    "MAX_UPLOAD_BYTES": "2097152",
+    "MAX_UPLOADS_PER_SESSION": "5",
+    "MAX_GENERATED_IMAGES_PER_SESSION": "2",
+    "MAX_TEXT_CALLS_PER_SESSION": "5",
+    "MAX_TEXT_CALLS_GLOBAL": "1000",
+    "MAX_IMAGE_CALLS_GLOBAL": "200"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "meshinext-db",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "IMAGES",
+      "bucket_name": "meshinext-images"
+    }
+  ]
+}
